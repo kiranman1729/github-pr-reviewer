@@ -4,7 +4,7 @@ import httpx
 import jwt
 from fastapi import FastAPI
 from prometheus_fastapi_instrumentator import Instrumentator
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -39,9 +39,11 @@ async def analyze(request: AnalyzeRequest):
         patterns = [row.pattern_text for row in result.scalars().all()]
 
     state = build_graph().invoke({"diff": diff, "patterns": patterns, "findings": []})
-    findings_data = state.get("findings", [])
+    findings_data = state.get("merged", [])
 
     async with AsyncSessionLocal() as session:
+        # A retried analysis replaces whatever the failed attempt saved.
+        await session.execute(delete(Finding).where(Finding.pr_id == request.pr_id))
         for f in findings_data:
             session.add(Finding(
                 pr_id=request.pr_id,
@@ -54,7 +56,7 @@ async def analyze(request: AnalyzeRequest):
         await session.commit()
 
     async with httpx.AsyncClient() as client:
-        await client.post(
+        response = await client.post(
             "http://reviewer:8003/post-review",
             json={
                 "pr_id": str(request.pr_id),
@@ -65,6 +67,7 @@ async def analyze(request: AnalyzeRequest):
             },
             timeout=60,
         )
+        response.raise_for_status()
 
     return {"status": "accepted"}
 

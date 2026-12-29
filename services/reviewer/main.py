@@ -4,7 +4,7 @@ import httpx
 import jwt
 from fastapi import FastAPI
 from prometheus_fastapi_instrumentator import Instrumentator
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -35,6 +35,14 @@ def _build_summary(findings: list) -> str:
 
 @app.post("/post-review")
 async def post_review(request: ReviewRequest):
+    # A retry can arrive after the review went out, so never post twice.
+    async with AsyncSessionLocal() as session:
+        status = await session.scalar(
+            select(PullRequest.status).where(PullRequest.id == request.pr_id)
+        )
+    if status == "reviewed":
+        return {"status": "already_reviewed"}
+
     token = get_installation_token(request.installation_id)
 
     if not request.findings:
